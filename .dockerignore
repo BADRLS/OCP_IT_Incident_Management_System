@@ -1,0 +1,17 @@
+venv/
+frontend/
+tests/
+uploads/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+.env
+*.pdf
+*.docx
+scratch/
+.claude/
+nlp_test.py
+query_ticket.py
+sync_to_original.py

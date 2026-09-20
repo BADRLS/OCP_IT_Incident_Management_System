@@ -1,571 +1,542 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+import { createApi } from '../api.js';
+import { isAdmin, getRoleName } from '../constants/roles.js';
+
+const PAGE_SIZE = 25;
+
+const getStatusClass = (status = '') => {
+  const s = status.toLowerCase();
+  if (s === 'open')        return 'badge-status-open';
+  if (s === 'in progress') return 'badge-status-inprogress';
+  if (s === 'resolved')    return 'badge-status-resolved';
+  return 'badge-status-closed';
+};
+
+const getPriorityClass = (priority = '') => {
+  const p = priority.toLowerCase();
+  if (p.includes('p1') || p.includes('critical')) return 'badge-p1';
+  if (p.includes('p2') || p.includes('high'))     return 'badge-p2';
+  if (p.includes('p3') || p.includes('medium'))   return 'badge-p3';
+  return 'badge-p4';
+};
 
 export default function TechnicianDashboard({ user, token }) {
-  const [tickets, setTickets] = useState([]);
-  const [allUsers, setAllUsers] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  
-  // Tab switching state within Technician workspace
-  const [activeSubTab, setActiveSubTab] = useState('queue'); // 'queue', 'admin'
-  
-  // Filtering and Searching State for Queue
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const { t } = useTranslation();
+  const api = createApi(token);
+
+  const [tickets,       setTickets]       = useState([]);
+  const [allUsers,      setAllUsers]      = useState([]);
+  const [loading,       setLoading]       = useState(false);
+  const [queueError,    setQueueError]    = useState('');
+  const [actionError,   setActionError]   = useState('');
+  const [activeSubTab,  setActiveSubTab]  = useState('queue');
+
+  const [page,    setPage]    = useState(0);
+  const [hasMore, setHasMore] = useState(true);
+
+  const [searchTerm,     setSearchTerm]     = useState('');
+  const [statusFilter,   setStatusFilter]   = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
-  
-  // Searching State for Admin Panel
+
   const [userSearchTerm, setUserSearchTerm] = useState('');
-  
-  // Row expansion state
-  const [expandedTicketId, setExpandedTicketId] = useState(null);
-  
-  // Action state
-  const [updatingTicketId, setUpdatingTicketId] = useState(null);
   const [updatingUserId, setUpdatingUserId] = useState(null);
+  const [adminError,     setAdminError]     = useState('');
 
-  // Fetch all tickets and all users
-  const fetchData = async () => {
+  const [expandedId,      setExpandedId]      = useState(null);
+  const [updatingId,      setUpdatingId]      = useState(null);
+  const [comments,        setComments]        = useState({});
+  const [commentText,     setCommentText]     = useState('');
+  const [commentInternal, setCommentInternal] = useState(false);
+  const [postingComment,  setPostingComment]  = useState(false);
+
+  // ── Data fetching ──────────────────────────────────────────────────────────
+
+  const fetchTickets = async (pageNum = 0) => {
     setLoading(true);
-    setError('');
+    setQueueError('');
     try {
-      // 1. Fetch tickets queue
-      const ticketsRes = await fetch('http://127.0.0.1:8000/tickets/queue', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (!ticketsRes.ok) throw new Error('Failed to load incident queue.');
-      const ticketsData = await ticketsRes.json();
-      setTickets(ticketsData);
-
-      // 2. Fetch all users
-      const usersRes = await fetch('http://127.0.0.1:8000/users', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (usersRes.ok) {
-        const usersData = await usersRes.json();
-        setAllUsers(usersData);
-      }
+      const skip = pageNum * PAGE_SIZE;
+      const res = await api.get(`/tickets/queue?skip=${skip}&limit=${PAGE_SIZE}`);
+      if (!res.ok) throw new Error('Failed to load incident queue.');
+      const data = await res.json();
+      setTickets(prev => pageNum === 0 ? data : [...prev, ...data]);
+      setHasMore(data.length === PAGE_SIZE);
+      setPage(pageNum);
     } catch (err) {
-      setError(err.message || 'Error syncing dashboard data.');
+      setQueueError(err.message);
     } finally {
       setLoading(false);
     }
   };
 
+  const fetchUsers = async () => {
+    try {
+      const res = await api.get('/users');
+      if (res.ok) setAllUsers(await res.json());
+    } catch { /* non-critical */ }
+  };
+
   useEffect(() => {
-    fetchData();
+    fetchTickets(0);
+    fetchUsers();
   }, [token]);
 
-  // Handle status or technician assignment update
-  const handleUpdateTicket = async (ticketId, updatedStatus, updatedTechId) => {
-    setUpdatingTicketId(ticketId);
+  // ── Ticket actions ─────────────────────────────────────────────────────────
+
+  const handleUpdateTicket = async (ticketId, newStatus, newTechId) => {
+    setUpdatingId(ticketId);
+    setActionError('');
     try {
-      const response = await fetch(`http://127.0.0.1:8000/tickets/${ticketId}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          status: updatedStatus,
-          assigned_technician_id: updatedTechId ? parseInt(updatedTechId, 10) : null
-        })
+      const res = await api.patch(`/tickets/${ticketId}`, {
+        status: newStatus,
+        assigned_technician_id: newTechId ? parseInt(newTechId, 10) : null,
       });
-
-      if (!response.ok) {
-        throw new Error('Failed to update incident details.');
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.detail || 'Failed to update incident.');
       }
-
-      // Refresh tickets list locally
-      const updatedTicket = await response.json();
-      setTickets(prevTickets => 
-        prevTickets.map(t => t.ticket_id === ticketId ? updatedTicket : t)
-      );
+      const updated = await res.json();
+      setTickets(prev => prev.map(t => t.ticket_id === ticketId ? updated : t));
     } catch (err) {
-      alert(err.message || 'Error updating ticket.');
+      setActionError(err.message);
+      setTimeout(() => setActionError(''), 7000);
     } finally {
-      setUpdatingTicketId(null);
+      setUpdatingId(null);
     }
   };
 
-  // Handle promoting/demoting users (role elevation)
+  // ── User role management ───────────────────────────────────────────────────
+
   const handleUpdateUserRole = async (targetUserId, newRoleId) => {
     setUpdatingUserId(targetUserId);
+    setAdminError('');
     try {
-      // API call: PATCH /users/{user_id}/role?new_role_id={role_id}
-      // If newRoleId is empty/null, we need to pass a representation, but wait, the endpoint takes an int.
-      // Let's verify what roles are supported. In our setup: role 1 (technician), role 2 (IT technician).
-      // If demoting to standard user (None), let's see how our backend handles it.
-      // Wait, in app/main.py, we have:
-      // role = db.query(models.Role).filter(models.Role.role_id == new_role_id).first()
-      // if role is None -> raise 400 "Invalid role ID".
-      // So the role ID must exist in the roles table.
-      // If they want to demote them to a standard user, wait! We don't have a "standard user" role in the roles table (only 1 and 2 exist).
-      // Wait, can we pass a role_id that does not exist? No, the backend checks if the role exists in the DB.
-      // So they can toggle between:
-      // - Technician (Role 1)
-      // - IT Technician (Role 2)
-      // If we want a standard Employee role, let's see. Does role ID 1 represent a technician? Yes.
-      // Can they demote them back to standard employee?
-      // Wait! If they demote them, we can modify the backend to allow null/None, or we can just allow toggling between Technician (role 1) and IT Technician (role 2).
-      // Let's check: if we allow changing target_user.role_id, how does the backend handle it?
-      // In main.py:
-      // `target_user.role_id = new_role_id`
-      // Wait, in our endpoint:
-      // `def upgrade_user_role(target_user_id: int, new_role_id: int, ...)`
-      // Since `new_role_id` is an `int`, it must be an integer.
-      // If they want to demote a user to employee (which has role_id=None), can they pass a value?
-      // Wait! If the database only has roles 1 and 2, they cannot pass a value representing null directly as an int query parameter unless we allow a special value (like `0` or negative) to set `role_id = None`.
-      // Let's check if we can add a check in `upgrade_user_role` in `app/main.py`:
-      // If `new_role_id == 0`, we set `target_user.role_id = None`!
-      // This is an extremely elegant solution! It enables demoting users to standard employees cleanly.
-      // Let's check if `main.py` has this. No, right now it doesn't.
-      // Let's check if we should add it:
-      // Yes! In `app/main.py`'s `upgrade_user_role`:
-      // ```python
-      // if new_role_id == 0:
-      //     target_user.role_id = None
-      // else:
-      //     role = db.query(models.Role).filter(models.Role.role_id == new_role_id).first()
-      //     if role is None:
-      //         raise HTTPException(status_code=400, detail="Invalid role ID")
-      //     target_user.role_id = new_role_id
-      // ```
-      // This is incredibly clean and powerful! We will edit `app/main.py` to support this `0` role demotion value.
-      
-      const response = await fetch(`http://127.0.0.1:8000/users/${targetUserId}/role?new_role_id=${newRoleId}`, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-
-      if (!response.ok) {
-        const data = await response.json();
+      const res = await api.patch(`/users/${targetUserId}/role?new_role_id=${newRoleId}`, null);
+      if (!res.ok) {
+        const data = await res.json();
         throw new Error(data.detail || 'Failed to modify user role.');
       }
-
-      const updatedUser = await response.json();
-      
-      // Update local allUsers state
-      setAllUsers(prevUsers => 
-        prevUsers.map(u => u.user_id === targetUserId ? updatedUser : u)
-      );
+      const updated = await res.json();
+      setAllUsers(prev => prev.map(u => u.user_id === targetUserId ? updated : u));
     } catch (err) {
-      alert(err.message || 'Error updating user role.');
+      setAdminError(err.message);
+      setTimeout(() => setAdminError(''), 7000);
     } finally {
       setUpdatingUserId(null);
     }
   };
 
-  // Metrics (on unfiltered active tickets)
-  const totalIncidents = tickets.length;
-  const criticalIncidents = tickets.filter(t => t.priority?.includes('P1') || t.priority?.includes('Critical')).length;
-  const inProgressIncidents = tickets.filter(t => t.status?.toLowerCase() === 'in progress').length;
-  const unassignedIncidents = tickets.filter(t => !t.assigned_technician_id).length;
+  // ── Comments ───────────────────────────────────────────────────────────────
 
-  // Filtered tickets list for Queue
-  const filteredTickets = tickets.filter(ticket => {
-    const matchesSearch = 
-      ticket.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      ticket.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (ticket.ticket_id.toString() === searchTerm.trim());
-      
-    const matchesStatus = statusFilter ? ticket.status?.toLowerCase() === statusFilter.toLowerCase() : true;
-    const matchesPriority = priorityFilter ? ticket.priority?.toLowerCase().includes(priorityFilter.toLowerCase()) : true;
-
-    return matchesSearch && matchesStatus && matchesPriority;
-  });
-
-  // Filtered users list for Admin Panel
-  const filteredUsers = allUsers.filter(u => {
-    const matchesSearch = 
-      u.first_name.toLowerCase().includes(userSearchTerm.toLowerCase()) ||
-      u.last_name.toLowerCase().includes(userSearchTerm.toLowerCase()) ||
-      u.email.toLowerCase().includes(userSearchTerm.toLowerCase()) ||
-      (u.department && u.department.toLowerCase().includes(userSearchTerm.toLowerCase()));
-    return matchesSearch;
-  });
-
-  // Helpers for badge styles
-  const getStatusClass = (status) => {
-    const s = status?.toLowerCase();
-    if (s === 'open') return 'badge-status-open';
-    if (s === 'in progress') return 'badge-status-inprogress';
-    if (s === 'resolved') return 'badge-status-resolved';
-    return 'badge-status-closed';
+  const loadComments = async (ticketId) => {
+    if (comments[ticketId]) return;
+    try {
+      const res = await api.get(`/tickets/${ticketId}/comments`);
+      if (res.ok) {
+        const data = await res.json();
+        setComments(prev => ({ ...prev, [ticketId]: data }));
+      }
+    } catch { /* non-critical */ }
   };
 
-  const getPriorityClass = (priority) => {
-    const p = priority?.toLowerCase();
-    if (p?.includes('critical') || p?.includes('p1')) return 'badge-p1';
-    if (p?.includes('high') || p?.includes('p2')) return 'badge-p2';
-    if (p?.includes('medium') || p?.includes('p3')) return 'badge-p3';
-    return 'badge-p4';
+  const handleExpand = (ticketId) => {
+    if (expandedId === ticketId) {
+      setExpandedId(null);
+    } else {
+      setExpandedId(ticketId);
+      setCommentText('');
+      setCommentInternal(false);
+      loadComments(ticketId);
+    }
   };
 
-  const getRoleName = (roleId) => {
-    if (roleId === 1) return 'Technician';
-    if (roleId === 2) return 'Admin';
-    return 'Employee';
+  const handlePostComment = async (ticketId) => {
+    if (!commentText.trim()) return;
+    setPostingComment(true);
+    try {
+      const res = await api.post(`/tickets/${ticketId}/comments`, {
+        comment_text: commentText.trim(),
+        is_internal_only: commentInternal,
+      });
+      if (res.ok) {
+        const newComment = await res.json();
+        setComments(prev => ({ ...prev, [ticketId]: [...(prev[ticketId] ?? []), newComment] }));
+        setCommentText('');
+        setCommentInternal(false);
+      }
+    } catch { /* non-critical */ }
+    setPostingComment(false);
   };
 
-  // Only technicians list for assignment dropdown
+  // ── Derived data ───────────────────────────────────────────────────────────
+
   const techniciansList = allUsers.filter(u => u.role_id === 1 || u.role_id === 2);
 
+  const filteredTickets = tickets.filter(t => {
+    const term = searchTerm.toLowerCase();
+    const matchSearch = !term ||
+      t.title.toLowerCase().includes(term) ||
+      t.description.toLowerCase().includes(term) ||
+      t.ticket_id.toString() === searchTerm.trim();
+    const matchStatus   = !statusFilter   || t.status?.toLowerCase() === statusFilter.toLowerCase();
+    const matchPriority = !priorityFilter || t.priority?.toLowerCase().includes(priorityFilter.toLowerCase());
+    return matchSearch && matchStatus && matchPriority;
+  });
+
+  const filteredUsers = allUsers.filter(u => {
+    const term = userSearchTerm.toLowerCase();
+    return !term ||
+      u.first_name.toLowerCase().includes(term) ||
+      u.last_name.toLowerCase().includes(term)  ||
+      u.email.toLowerCase().includes(term)      ||
+      (u.department || '').toLowerCase().includes(term);
+  });
+
+  const totalActive     = tickets.length;
+  const criticalCount   = tickets.filter(t => t.priority?.toLowerCase().includes('p1') || t.priority?.toLowerCase().includes('critical')).length;
+  const inProgressCount = tickets.filter(t => t.status?.toLowerCase() === 'in progress').length;
+  const unassignedCount = tickets.filter(t => !t.assigned_technician_id).length;
+
+  // ── Render ─────────────────────────────────────────────────────────────────
+
   return (
-    <main className="container animate-fade-in" style={styles.main}>
-      {/* Hero Header */}
+    <main className="container animate-fade-in" style={{ paddingTop: '20px' }}>
       <section className="card-hero" style={styles.hero}>
-        <h1>{activeSubTab === 'admin' ? 'OCP Administration Console' : 'OCP IT Command Center'}</h1>
+        <h1>{activeSubTab === 'admin' ? t('technician.adminConsole') : t('technician.commandCenter')}</h1>
         <p>
-          {activeSubTab === 'admin' 
-            ? 'Manage user privileges, assign IT support roles, and audit access security logs.' 
-            : 'Monitor critical production environments, respond immediately to plant hardware issues, and dispatch resources across mining hubs.'}
+          {activeSubTab === 'admin'
+            ? t('technician.adminConsoleSubtitle')
+            : t('technician.commandCenterSubtitle')}
         </p>
       </section>
 
-      {/* Sub-tab selection (Visible only to IT Technicians/Managers) */}
-      {user.role_id === 2 && (
+      {isAdmin(user) && (
         <div style={styles.subTabRow}>
-          <button 
-            onClick={() => setActiveSubTab('queue')}
-            style={{
+          {[['queue', t('technician.incidentQueue')], ['admin', t('technician.userAdministration')]].map(([id, label]) => (
+            <button key={id} data-tour={id === 'admin' ? 'subtab-users' : undefined} onClick={() => setActiveSubTab(id)} style={{
               ...styles.subTabBtn,
-              borderBottomColor: activeSubTab === 'queue' ? 'var(--primary-green)' : 'transparent',
-              color: activeSubTab === 'queue' ? 'var(--primary-green)' : 'var(--light-slate)',
-              fontWeight: activeSubTab === 'queue' ? 700 : 500
-            }}
-          >
-            Incident Queue
-          </button>
-          <button 
-            onClick={() => setActiveSubTab('admin')}
-            style={{
-              ...styles.subTabBtn,
-              borderBottomColor: activeSubTab === 'admin' ? 'var(--primary-green)' : 'transparent',
-              color: activeSubTab === 'admin' ? 'var(--primary-green)' : 'var(--light-slate)',
-              fontWeight: activeSubTab === 'admin' ? 700 : 500
-            }}
-          >
-            User Administration
-          </button>
+              borderBottomColor: activeSubTab === id ? 'var(--primary-green)' : 'transparent',
+              color:      activeSubTab === id ? 'var(--primary-green)' : 'var(--light-slate)',
+              fontWeight: activeSubTab === id ? 700 : 500,
+            }}>
+              {label}
+            </button>
+          ))}
         </div>
       )}
 
-      {/* Render sub-view based on tab */}
-      {activeSubTab === 'admin' && user.role_id === 2 ? (
-        /* USER ADMINISTRATION SUB-VIEW */
-        <section className="card animate-fade-in" style={styles.tableCard}>
+      {/* ── USER ADMINISTRATION ── */}
+      {activeSubTab === 'admin' && isAdmin(user) ? (
+        <section className="card animate-fade-in" style={{ padding: '20px' }}>
+          {adminError && <div style={styles.alertError}>{adminError}</div>}
+
           <div style={styles.toolbar}>
             <div style={styles.searchContainer}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#718096" strokeWidth="2.5" style={styles.searchIcon}>
-                <circle cx="11" cy="11" r="8" />
-                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
-              <input
-                type="text"
-                className="form-control"
-                placeholder="Search users by name, email or department..."
-                style={styles.searchInput}
-                value={userSearchTerm}
-                onChange={(e) => setUserSearchTerm(e.target.value)}
-              />
+              <input type="text" className="form-control" style={{ paddingLeft: '40px' }}
+                placeholder={t('technician.searchUsers')}
+                value={userSearchTerm} onChange={e => setUserSearchTerm(e.target.value)} />
             </div>
-            <button onClick={fetchData} className="btn btn-outline" style={styles.refreshBtn}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-              </svg>
-              Sync Users
+            <button onClick={fetchUsers} className="btn btn-outline" style={styles.refreshBtn}>
+              {t('technician.syncUsers')}
             </button>
           </div>
 
-          {loading ? (
-            <div style={styles.center}>
-              <span className="spinner"></span>
-              <p style={{ marginTop: '12px' }}>Loading users database...</p>
-            </div>
-          ) : (
-            <div className="table-responsive">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th style={{ width: '80px' }}>ID</th>
-                    <th>Full Name</th>
-                    <th>Email Address</th>
-                    <th>Department</th>
-                    <th>Current Privilege Role</th>
-                    <th style={{ width: '200px' }}>Modify Authorization</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredUsers.map(u => {
-                    const isSelf = u.user_id === user.user_id;
-                    const isUpdating = updatingUserId === u.user_id;
-
-                    return (
-                      <tr key={u.user_id}>
-                        <td style={{ fontWeight: 700, color: 'var(--primary-green)' }}>#{u.user_id}</td>
-                        <td style={{ fontWeight: 600 }}>{u.first_name} {u.last_name}</td>
-                        <td>{u.email}</td>
-                        <td>
-                          <span className="badge badge-status-open" style={{ fontSize: '0.7rem', padding: '2px 8px' }}>
-                            {u.department || 'General'}
-                          </span>
-                        </td>
-                        <td>
-                          <span className={`badge ${u.role_id === 1 || u.role_id === 2 ? 'badge-status-inprogress' : 'badge-status-closed'}`}>
-                            {getRoleName(u.role_id)}
-                          </span>
-                        </td>
-                        <td>
-                          <select
-                            className="form-control"
-                            style={{ ...styles.tableSelect, fontSize: '0.8rem' }}
-                            value={u.role_id === null || u.role_id === undefined ? '0' : u.role_id.toString()}
-                            onChange={(e) => handleUpdateUserRole(u.user_id, parseInt(e.target.value, 10))}
-                            disabled={isSelf || isUpdating}
-                            title={isSelf ? "You cannot modify your own privilege role" : ""}
-                          >
-                            <option value="0">Employee (No Privileges)</option>
-                            <option value="1">Technician (Support Workspace)</option>
-                            <option value="2">Admin (Support & Admin Panel)</option>
-                          </select>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <div className="table-responsive">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th style={{ width: 80 }}>{t('technician.id')}</th>
+                  <th>{t('technician.fullName')}</th>
+                  <th>{t('technician.email')}</th>
+                  <th>{t('technician.department')}</th>
+                  <th>{t('technician.currentRole')}</th>
+                  <th style={{ width: 210 }}>{t('technician.changeRole')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredUsers.map(u => {
+                  const isSelf     = u.user_id === user.user_id;
+                  const isUpdating = updatingUserId === u.user_id;
+                  return (
+                    <tr key={u.user_id}>
+                      <td style={{ fontWeight: 700, color: 'var(--primary-green)' }}>#{u.user_id}</td>
+                      <td style={{ fontWeight: 600 }}>{u.first_name} {u.last_name}</td>
+                      <td>{u.email}</td>
+                      <td>
+                        <span className="badge badge-status-open" style={{ fontSize: '0.7rem', padding: '2px 8px' }}>
+                          {u.department || t('technician.general')}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`badge ${u.role_id ? 'badge-status-inprogress' : 'badge-status-closed'}`}>
+                          {getRoleName(u.role_id)}
+                        </span>
+                      </td>
+                      <td>
+                        <select className="form-control" style={{ fontSize: '0.8rem', padding: '6px 12px' }}
+                          value={u.role_id === null || u.role_id === undefined ? '0' : u.role_id.toString()}
+                          onChange={e => handleUpdateUserRole(u.user_id, parseInt(e.target.value, 10))}
+                          disabled={isSelf || isUpdating}
+                          title={isSelf ? t('technician.cannotChangeSelf') : ''}>
+                          <option value="0">{t('technician.roleEmployee')}</option>
+                          <option value="1">{t('technician.roleTechnician')}</option>
+                          <option value="2">{t('technician.roleAdmin')}</option>
+                        </select>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </section>
+
       ) : (
-        /* INCIDENT QUEUE SUB-VIEW */
+        /* ── INCIDENT QUEUE ── */
         <>
-          {/* Metrics Section */}
-          <section className="grid grid-4" style={{ marginBottom: '32px' }}>
-            <div className="card metric-card" style={{ borderLeftColor: '#2A2A2A' }}>
-              <div className="metric-label">Total Active</div>
-              <div className="metric-value">{totalIncidents}</div>
-            </div>
-            <div className="card metric-card" style={{ borderLeftColor: '#D32F2F' }}>
-              <div className="metric-label">P1 - Critical</div>
-              <div className="metric-value" style={{ color: '#D32F2F' }}>{criticalIncidents}</div>
-            </div>
-            <div className="card metric-card" style={{ borderLeftColor: '#B8D433' }}>
-              <div className="metric-label">In Progress</div>
-              <div className="metric-value">{inProgressIncidents}</div>
-            </div>
-            <div className="card metric-card" style={{ borderLeftColor: '#ED6C02' }}>
-              <div className="metric-label">Unassigned</div>
-              <div className="metric-value">{unassignedIncidents}</div>
-            </div>
+          <section className="grid grid-4" style={{ marginBottom: '32px' }} data-tour="ticket-metrics">
+            {[
+              { label: t('technician.totalActive'),  value: totalActive,     color: '#2A2A2A' },
+              { label: t('technician.p1Critical'),   value: criticalCount,   color: '#D32F2F' },
+              { label: t('technician.inProgress'),   value: inProgressCount, color: '#B8D433' },
+              { label: t('technician.unassigned'),   value: unassignedCount, color: '#ED6C02' },
+            ].map(m => (
+              <div key={m.label} className="card metric-card" style={{ borderLeftColor: m.color }}>
+                <div className="metric-label">{m.label}</div>
+                <div className="metric-value" style={{ color: m.color === '#2A2A2A' ? undefined : m.color }}>{m.value}</div>
+              </div>
+            ))}
           </section>
 
-          {/* Main Table Card */}
-          <section className="card" style={styles.tableCard}>
+          {(queueError || actionError) && (
+            <div style={{ ...styles.alertError, marginBottom: '16px' }}>
+              {queueError || actionError}
+            </div>
+          )}
+
+          <section className="card" style={{ padding: '20px' }} data-tour="ticket-search">
             <div style={styles.toolbar}>
               <div style={styles.searchContainer}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#718096" strokeWidth="2.5" style={styles.searchIcon}>
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                  <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
                 </svg>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="Search by title, description or ticket ID..."
-                  style={styles.searchInput}
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                />
+                <input type="text" className="form-control" style={{ paddingLeft: '40px' }}
+                  placeholder={t('technician.searchTickets')}
+                  value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
               </div>
-
-              <div style={styles.filters}>
-                <select
-                  className="form-control"
-                  style={styles.filterSelect}
-                  value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value)}
-                >
-                  <option value="">All Priorities</option>
-                  <option value="p1">P1 - Critical</option>
-                  <option value="p2">P2 - High</option>
-                  <option value="p3">P3 - Medium</option>
-                  <option value="p4">P4 - Low</option>
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <select className="form-control" style={styles.filterSelect}
+                  value={priorityFilter} onChange={e => setPriorityFilter(e.target.value)}>
+                  <option value="">{t('technician.allPriorities')}</option>
+                  <option value="p1">{t('technician.p1Option')}</option>
+                  <option value="p2">{t('technician.p2Option')}</option>
+                  <option value="p3">{t('technician.p3Option')}</option>
+                  <option value="p4">{t('technician.p4Option')}</option>
                 </select>
-
-                <select
-                  className="form-control"
-                  style={styles.filterSelect}
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                >
-                  <option value="">All Statuses</option>
-                  <option value="open">Open</option>
-                  <option value="in progress">In Progress</option>
-                  <option value="resolved">Resolved</option>
+                {/* Status filter values are English — matched against ticket.status from backend */}
+                <select className="form-control" style={styles.filterSelect}
+                  value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+                  <option value="">{t('technician.allStatuses')}</option>
+                  <option value="open">{t('technician.statusOpen')}</option>
+                  <option value="in progress">{t('technician.statusInProgress')}</option>
+                  <option value="resolved">{t('technician.statusResolved')}</option>
                 </select>
-
-                <button onClick={fetchData} className="btn btn-outline" style={styles.refreshBtn}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-                  </svg>
-                  Sync Queue
+                <button onClick={() => fetchTickets(0)} className="btn btn-outline" style={styles.refreshBtn}>
+                  ↻ &nbsp;{t('technician.syncQueue')}
                 </button>
               </div>
             </div>
 
-            {loading ? (
-              <div style={styles.center}>
-                <span className="spinner"></span>
-                <p style={{ marginTop: '12px' }}>Syncing ticket queue...</p>
-              </div>
+            {loading && page === 0 ? (
+              <div style={{ textAlign: 'center', padding: '60px', color: '#555' }}>{t('technician.syncingQueue')}</div>
             ) : filteredTickets.length === 0 ? (
-              <div style={styles.emptyState}>
-                <h3>No incidents match search filters.</h3>
-                <p style={{ color: '#666', fontSize: '0.85rem', marginTop: '6px' }}>Try adjusting your search criteria or resetting filters.</p>
+              <div style={{ textAlign: 'center', padding: '60px 20px', border: '2px dashed #E2E8F0', borderRadius: '8px' }}>
+                <h3>{t('technician.noIncidentsMatch')}</h3>
+                <p style={{ color: '#666', fontSize: '0.85rem', marginTop: '6px' }}>{t('technician.adjustFilters')}</p>
               </div>
             ) : (
-              <div className="table-responsive">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: '80px' }}>ID</th>
-                      <th>Incident Title</th>
-                      <th style={{ width: '130px' }}>Priority</th>
-                      <th style={{ width: '150px' }}>Assigned To</th>
-                      <th style={{ width: '160px' }}>Status</th>
-                      <th style={{ width: '100px' }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredTickets.map(ticket => {
-                      const isExpanded = expandedTicketId === ticket.ticket_id;
-                      const isUpdating = updatingTicketId === ticket.ticket_id;
-                      const assignedTech = techniciansList.find(u => u.user_id === ticket.assigned_technician_id);
+              <>
+                <div className="table-responsive" data-tour="ticket-table">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 80 }}>{t('technician.id')}</th>
+                        <th>{t('technician.incidentTitle')}</th>
+                        <th style={{ width: 130 }}>{t('technician.priority')}</th>
+                        <th style={{ width: 150 }}>{t('technician.assignedTo')}</th>
+                        <th style={{ width: 160 }}>{t('technician.status')}</th>
+                        <th style={{ width: 100 }}>{t('technician.actions')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredTickets.map(ticket => {
+                        const isExpanded  = expandedId === ticket.ticket_id;
+                        const isUpdating  = updatingId === ticket.ticket_id;
+                        const assignedTech = techniciansList.find(u => u.user_id === ticket.assigned_technician_id);
+                        const ticketComments = comments[ticket.ticket_id] ?? [];
 
-                      return (
-                        <React.Fragment key={ticket.ticket_id}>
-                          <tr style={{ cursor: 'pointer' }} onClick={() => setExpandedTicketId(isExpanded ? null : ticket.ticket_id)}>
-                            <td style={{ fontWeight: 700, color: '#18933C' }}>#{ticket.ticket_id}</td>
-                            <td>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                <div style={styles.tableTitleText}>{ticket.title}</div>
-                                {ticket.ai_escalated && (
-                                  <span className="badge badge-p1" style={{ fontSize: '0.65rem', padding: '2px 8px', backgroundColor: '#D32F2F', color: '#FFF', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                    🤖 AI Escalated
-                                  </span>
-                                )}
-                              </div>
-                              <div style={styles.tableSubtitleText}>
-                                Reported by user #{ticket.requester_id || 'System'}
-                              </div>
-                            </td>
-                            <td>
-                              <span className={`badge ${getPriorityClass(ticket.priority)}`}>
-                                {ticket.priority?.split(' ')[0] || ticket.priority || 'P4'}
-                              </span>
-                            </td>
-                            <td onClick={(e) => e.stopPropagation()}>
-                              <select
-                                className="form-control"
-                                style={styles.tableSelect}
-                                value={ticket.assigned_technician_id || ''}
-                                onChange={(e) => handleUpdateTicket(ticket.ticket_id, ticket.status, e.target.value)}
-                                disabled={isUpdating}
-                              >
-                                <option value="">Unassigned</option>
-                                {techniciansList.map(tech => (
-                                  <option key={tech.user_id} value={tech.user_id}>
-                                    {tech.first_name} {tech.last_name} ({tech.department || 'IT'})
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
-                            <td onClick={(e) => e.stopPropagation()}>
-                              <select
-                                className="form-control"
-                                style={{ 
-                                  ...styles.tableSelect, 
-                                  fontWeight: 700, 
-                                  color: ticket.status?.toLowerCase() === 'open' ? 'var(--status-open-text)' :
-                                         ticket.status?.toLowerCase() === 'in progress' ? 'var(--status-progress-text)' : 'var(--status-resolved-text)'
-                                }}
-                                value={ticket.status || 'Open'}
-                                onChange={(e) => handleUpdateTicket(ticket.ticket_id, e.target.value, ticket.assigned_technician_id)}
-                                disabled={isUpdating}
-                              >
-                                <option value="Open">Open</option>
-                                <option value="in progress">In Progress</option>
-                                <option value="Resolved">Resolved</option>
-                                <option value="Closed">Closed</option>
-                              </select>
-                            </td>
-                            <td>
-                              <button 
-                                className="btn btn-outline" 
-                                style={styles.tableActionBtn}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleUpdateTicket(ticket.ticket_id, ticket.status, user.user_id);
-                                }}
-                                disabled={ticket.assigned_technician_id === user.user_id || isUpdating}
-                              >
-                                Claim
-                              </button>
-                            </td>
-                          </tr>
-                          {isExpanded && (
-                            <tr>
-                              <td colSpan="6" style={styles.expandedCell}>
-                                <div style={styles.expandedContainer} className="animate-fade-in">
-                                   {ticket.ai_escalated && (
-                                     <div style={{ marginBottom: '16px' }}>
-                                       <span className="badge badge-p1" style={{ fontSize: '0.8rem', padding: '6px 12px', backgroundColor: '#D32F2F', color: '#FFF', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                         🤖 AI Escalated: High Frustration Detected
-                                       </span>
-                                     </div>
-                                   )}
-                                   <h4 style={styles.expandedLabel}>Description:</h4>
-                                   <p style={styles.expandedText}>{ticket.description}</p>
-                                   
-                                   {ticket.attachment_url && (
-                                     <div style={{ marginBottom: '20px' }}>
-                                       <h4 style={styles.expandedLabel}>Attachment:</h4>
-                                       <a href={ticket.attachment_url} target="_blank" rel="noopener noreferrer" title="View full screen">
-                                         <img
-                                           src={ticket.attachment_url}
-                                           alt="Incident attachment screenshot"
-                                           style={{ maxWidth: '100%', maxHeight: '300px', borderRadius: '8px', border: '1px solid #CBD5E0', cursor: 'pointer', transition: 'transform 0.2s' }}
-                                           onMouseOver={(e) => e.currentTarget.style.transform = 'scale(1.02)'}
-                                           onMouseOut={(e) => e.currentTarget.style.transform = 'scale(1.0)'}
-                                         />
-                                       </a>
-                                     </div>
-                                   )}
-                                   
-                                   <div style={styles.detailsMetaGrid}>
-                                    <div>
-                                      <strong>Created At:</strong> {ticket.created_at ? new Date(ticket.created_at).toLocaleString() : 'N/A'}
-                                    </div>
-                                    <div>
-                                      <strong>Last Update:</strong> {ticket.updated_at ? new Date(ticket.updated_at).toLocaleString() : 'N/A'}
-                                    </div>
-                                    <div>
-                                      <strong>Assigned Tech:</strong> {assignedTech ? `${assignedTech.first_name} ${assignedTech.last_name} (${assignedTech.email})` : 'None'}
-                                    </div>
-                                  </div>
+                        return (
+                          <React.Fragment key={ticket.ticket_id}>
+                            <tr style={{ cursor: 'pointer' }} onClick={() => handleExpand(ticket.ticket_id)}>
+                              <td style={{ fontWeight: 700, color: '#18933C' }}>#{ticket.ticket_id}</td>
+                              <td>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                  <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>{ticket.title}</span>
+                                  {ticket.ai_escalated && (
+                                    <span className="badge badge-p1" style={{ fontSize: '0.65rem', padding: '2px 8px', backgroundColor: '#D32F2F', color: '#FFF' }}>
+                                      {t('technician.aiEscalated')}
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ fontSize: '0.75rem', color: '#718096', marginTop: '2px' }}>
+                                  {t('technician.reportedByUser', { id: ticket.requester_id || 'System' })}
                                 </div>
                               </td>
+                              <td>
+                                <span className={`badge ${getPriorityClass(ticket.priority)}`}>
+                                  {ticket.priority?.split(' ')[0] || 'P4'}
+                                </span>
+                              </td>
+                              <td onClick={e => e.stopPropagation()}>
+                                {/* Option values are user IDs — no translation needed */}
+                                <select className="form-control" style={styles.tableSelect}
+                                  value={ticket.assigned_technician_id || ''}
+                                  onChange={e => handleUpdateTicket(ticket.ticket_id, ticket.status, e.target.value)}
+                                  disabled={isUpdating}>
+                                  <option value="">{t('technician.unassignedOption')}</option>
+                                  {techniciansList.map(tech => (
+                                    <option key={tech.user_id} value={tech.user_id}>
+                                      {tech.first_name} {tech.last_name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td onClick={e => e.stopPropagation()}>
+                                {/* Values sent to backend must remain in English */}
+                                <select className="form-control" style={styles.tableSelect}
+                                  value={ticket.status || 'Open'}
+                                  onChange={e => handleUpdateTicket(ticket.ticket_id, e.target.value, ticket.assigned_technician_id)}
+                                  disabled={isUpdating}>
+                                  <option value="Open">{t('technician.statusOpen')}</option>
+                                  <option value="In Progress">{t('technician.statusInProgress')}</option>
+                                  <option value="Resolved">{t('technician.statusResolved')}</option>
+                                  <option value="Closed">{t('technician.statusClosed')}</option>
+                                </select>
+                              </td>
+                              <td>
+                                <button className="btn btn-outline" style={{ padding: '6px 12px', fontSize: '0.75rem', width: '100%' }}
+                                  onClick={e => { e.stopPropagation(); handleUpdateTicket(ticket.ticket_id, ticket.status, user.user_id); }}
+                                  disabled={ticket.assigned_technician_id === user.user_id || isUpdating}>
+                                  {t('technician.claim')}
+                                </button>
+                              </td>
                             </tr>
-                          )}
-                        </React.Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+
+                            {isExpanded && (
+                              <tr>
+                                <td colSpan="6" style={{ backgroundColor: '#F8FAFC', borderTop: 'none', padding: '0 24px 24px' }}>
+                                  <div style={{ paddingTop: '20px', borderTop: '1px solid #E2E8F0' }} className="animate-fade-in">
+                                    {ticket.ai_escalated && (
+                                      <div style={{ marginBottom: '14px' }}>
+                                        <span className="badge badge-p1" style={{ fontSize: '0.8rem', padding: '6px 12px', backgroundColor: '#D32F2F', color: '#FFF' }}>
+                                          {t('technician.aiEscalatedFull')}
+                                        </span>
+                                      </div>
+                                    )}
+
+                                    <h4 style={styles.expandedLabel}>{t('technician.description')}</h4>
+                                    <p style={{ fontSize: '0.85rem', color: '#2D3748', lineHeight: 1.6, whiteSpace: 'pre-wrap', marginBottom: '16px' }}>
+                                      {ticket.description}
+                                    </p>
+
+                                    {ticket.attachment_url && (
+                                      <div style={{ marginBottom: '20px' }}>
+                                        <h4 style={styles.expandedLabel}>{t('technician.attachment')}</h4>
+                                        <a href={ticket.attachment_url} target="_blank" rel="noopener noreferrer">
+                                          <img src={ticket.attachment_url} alt="Attachment" style={{ maxWidth: '100%', maxHeight: '300px', borderRadius: '8px', border: '1px solid #CBD5E0', cursor: 'pointer' }} />
+                                        </a>
+                                      </div>
+                                    )}
+
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', fontSize: '0.75rem', color: '#718096', backgroundColor: '#FFFFFF', padding: '12px', borderRadius: '6px', border: '1px solid #E2E8F0', marginBottom: '20px' }}>
+                                      <div><strong>{t('technician.created')}</strong> {ticket.created_at ? new Date(ticket.created_at).toLocaleString() : t('technician.na')}</div>
+                                      <div><strong>{t('technician.lastUpdate')}</strong> {ticket.updated_at ? new Date(ticket.updated_at).toLocaleString() : t('technician.na')}</div>
+                                      <div><strong>{t('technician.assignedToLabel')}</strong> {assignedTech ? `${assignedTech.first_name} ${assignedTech.last_name}` : t('technician.unassigned')}</div>
+                                    </div>
+
+                                    {/* ── Comments panel ── */}
+                                    <h4 style={styles.expandedLabel}>
+                                      {t('technician.commentsNotes')}
+                                      {ticketComments.length > 0 && ` (${ticketComments.length})`}
+                                    </h4>
+
+                                    {ticketComments.length === 0 ? (
+                                      <p style={{ fontSize: '0.82rem', color: '#94A3B8', fontStyle: 'italic', marginBottom: '12px' }}>{t('technician.noComments')}</p>
+                                    ) : (
+                                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
+                                        {ticketComments.map(c => (
+                                          <div key={c.comment_id} style={{
+                                            ...styles.commentBubble,
+                                            borderLeft: c.is_internal_only ? '3px solid #B06000' : '3px solid #E2E8F0',
+                                            backgroundColor: c.is_internal_only ? '#FFFBEB' : '#F8FAFC',
+                                          }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                                              <span style={{ fontSize: '0.72rem', fontWeight: 700, color: c.is_internal_only ? '#B06000' : '#64748B', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                                                {c.is_internal_only ? t('technician.internalNote') : t('technician.comment')}
+                                              </span>
+                                              <span style={{ fontSize: '0.72rem', color: '#94A3B8' }}>
+                                                {c.created_at ? new Date(c.created_at).toLocaleString() : ''}
+                                              </span>
+                                            </div>
+                                            <p style={{ fontSize: '0.85rem', color: '#334155', margin: 0, lineHeight: 1.5 }}>{c.comment_text}</p>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end' }}>
+                                      <div style={{ flex: 1 }}>
+                                        <input type="text" className="form-control"
+                                          placeholder={commentInternal ? t('technician.internalPlaceholder') : t('technician.replyPlaceholder')}
+                                          value={commentText}
+                                          onChange={e => setCommentText(e.target.value)}
+                                          onKeyDown={e => e.key === 'Enter' && !postingComment && handlePostComment(ticket.ticket_id)}
+                                          style={{ fontSize: '0.85rem', padding: '8px 12px', borderColor: commentInternal ? '#D97706' : undefined }}
+                                          disabled={postingComment} />
+                                      </div>
+                                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#64748B', cursor: 'pointer', whiteSpace: 'nowrap', paddingBottom: '2px' }}>
+                                        <input type="checkbox" checked={commentInternal} onChange={e => setCommentInternal(e.target.checked)} />
+                                        {t('technician.internalOnly')}
+                                      </label>
+                                      <button className="btn btn-primary" style={{ padding: '8px 16px', fontSize: '0.8rem', flexShrink: 0 }}
+                                        onClick={() => handlePostComment(ticket.ticket_id)}
+                                        disabled={postingComment || !commentText.trim()}>
+                                        {t('technician.post')}
+                                      </button>
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {hasMore && (
+                  <div style={{ textAlign: 'center', paddingTop: '16px' }}>
+                    <button className="btn btn-outline" onClick={() => fetchTickets(page + 1)} disabled={loading}>
+                      {loading ? t('technician.loading') : t('technician.loadMore', { count: tickets.length })}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </section>
         </>
@@ -575,134 +546,39 @@ export default function TechnicianDashboard({ user, token }) {
 }
 
 const styles = {
-  main: {
-    paddingTop: '20px',
-  },
   hero: {
-    backgroundImage: 'linear-gradient(rgba(42, 42, 42, 0.85), rgba(24, 147, 60, 0.9)), url("https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1200&q=80")',
+    backgroundImage: 'linear-gradient(rgba(42,42,42,0.85), rgba(24,147,60,0.9)), url("https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1200&q=80")',
   },
   subTabRow: {
-    display: 'flex',
-    borderBottom: '2px solid #E2E8F0',
-    gap: '24px',
-    marginBottom: '24px',
+    display: 'flex', borderBottom: '2px solid #E2E8F0',
+    gap: '24px', marginBottom: '24px',
   },
   subTabBtn: {
-    background: 'none',
-    border: 'none',
-    borderBottom: '3px solid transparent',
-    padding: '12px 6px',
-    fontSize: '0.9rem',
-    cursor: 'pointer',
-    fontFamily: 'inherit',
-    transition: 'all 0.25s ease',
-    textTransform: 'uppercase',
-    letterSpacing: '0.5px',
-  },
-  tableCard: {
-    boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px -1px rgba(0, 0, 0, 0.01)',
-    padding: '20px',
+    background: 'none', border: 'none', borderBottom: '3px solid transparent',
+    padding: '12px 6px', fontSize: '0.9rem', cursor: 'pointer',
+    fontFamily: 'inherit', transition: 'all 0.25s ease',
+    textTransform: 'uppercase', letterSpacing: '0.5px',
   },
   toolbar: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: '16px',
-    marginBottom: '20px',
+    display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between',
+    alignItems: 'center', gap: '16px', marginBottom: '20px',
   },
-  searchContainer: {
-    position: 'relative',
-    flex: '1 1 300px',
-  },
-  searchIcon: {
-    position: 'absolute',
-    left: '12px',
-    top: '50%',
-    transform: 'translateY(-50%)',
-  },
-  searchInput: {
-    paddingLeft: '40px',
-  },
-  filters: {
-    display: 'flex',
-    gap: '12px',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-  },
-  filterSelect: {
-    width: '160px',
-    padding: '10px 14px',
-    fontSize: '0.85rem',
-  },
-  refreshBtn: {
-    padding: '10px 16px',
-    fontSize: '0.85rem',
-    textTransform: 'none',
-  },
-  center: {
-    textAlign: 'center',
-    padding: '60px',
-  },
-  emptyState: {
-    textAlign: 'center',
-    padding: '60px 20px',
-    border: '2px dashed #E2E8F0',
-    borderRadius: '8px',
-  },
-  tableTitleText: {
-    fontWeight: 700,
-    color: '#2A2A2A',
-    fontSize: '0.9rem',
-  },
-  tableSubtitleText: {
-    fontSize: '0.75rem',
-    color: '#718096',
-    marginTop: '2px',
-  },
-  tableSelect: {
-    padding: '6px 12px',
-    fontSize: '0.85rem',
-    borderRadius: '4px',
-  },
-  tableActionBtn: {
-    padding: '6px 12px',
-    fontSize: '0.75rem',
-    width: '100%',
-  },
-  expandedCell: {
-    backgroundColor: '#F8FAFC',
-    borderTop: 'none',
-    padding: '0 24px 24px 24px',
-  },
-  expandedContainer: {
-    paddingTop: '20px',
-    borderTop: '1px solid #E2E8F0',
-    textAlign: 'left',
-  },
+  searchContainer: { position: 'relative', flex: '1 1 300px' },
+  searchIcon: { position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' },
+  filterSelect: { width: '160px', padding: '10px 14px', fontSize: '0.85rem' },
+  refreshBtn: { padding: '10px 16px', fontSize: '0.85rem', textTransform: 'none' },
+  tableSelect: { padding: '6px 12px', fontSize: '0.85rem', borderRadius: '4px' },
   expandedLabel: {
-    fontSize: '0.8rem',
-    fontWeight: 700,
-    color: '#4A5568',
-    textTransform: 'uppercase',
-    marginBottom: '8px',
+    fontSize: '0.78rem', fontWeight: 700, color: '#4A5568',
+    textTransform: 'uppercase', marginBottom: '8px', letterSpacing: '0.4px',
   },
-  expandedText: {
-    fontSize: '0.85rem',
-    color: '#2D3748',
-    lineHeight: 1.5,
-    whiteSpace: 'pre-wrap',
-    marginBottom: '16px',
-  },
-  detailsMetaGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-    gap: '12px',
-    fontSize: '0.75rem',
-    color: '#718096',
-    backgroundColor: '#FFFFFF',
-    padding: '12px',
-    borderRadius: '6px',
+  commentBubble: {
+    borderRadius: '8px', padding: '10px 14px',
     border: '1px solid #E2E8F0',
+  },
+  alertError: {
+    backgroundColor: '#FCE8E6', borderLeft: '4px solid #C5221F', color: '#C5221F',
+    padding: '12px 16px', borderRadius: '4px', marginBottom: '16px',
+    fontSize: '0.85rem', fontWeight: 500,
   },
 };

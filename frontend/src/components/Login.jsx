@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { createApi } from '../api.js';
 
 export default function Login({ onLoginSuccess, onSwitchToRegister }) {
+  const { t } = useTranslation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -9,7 +12,7 @@ export default function Login({ onLoginSuccess, onSwitchToRegister }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!email || !password) {
-      setError('Please fill in all fields.');
+      setError(t('login.fillFields'));
       return;
     }
 
@@ -17,31 +20,21 @@ export default function Login({ onLoginSuccess, onSwitchToRegister }) {
     setError('');
 
     try {
-      // Build standard OAuth2 Form Body for FastAPI
-      const formData = new URLSearchParams();
-      formData.append('username', email);
-      formData.append('password', password);
-
-      const response = await fetch('http://127.0.0.1:8000/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: formData.toString(),
-      });
+      // OAuth2 password flow — URL-encoded body, no auth token yet
+      const api = createApi(null);
+      const response = await api.postUrlEncoded('/login', { username: email, password });
 
       const data = await response.json();
 
       if (!response.ok) {
-        // Handle FastAPI detail structure which can be string or dict
         const detail = data.detail;
         const msg = typeof detail === 'object' && detail !== null ? detail.msg : detail;
-        throw new Error(msg || 'Invalid email or password.');
+        throw new Error(msg || t('login.fillFields'));
       }
 
       onLoginSuccess(data.access_token);
     } catch (err) {
-      setError(err.message || 'Server error. Please try again later.');
+      setError(err.message || t('login.serverError'));
     } finally {
       setLoading(false);
     }
@@ -52,8 +45,8 @@ export default function Login({ onLoginSuccess, onSwitchToRegister }) {
       <div style={styles.card} className="card">
         <div style={styles.header}>
           <img src="/ocp_logo.png" alt="OCP Logo" style={styles.logoImg} />
-          <h2 style={styles.title}>OCP IT Helpdesk</h2>
-          <p style={styles.subtitle}>Log in to manage and submit incident tickets</p>
+          <h2 style={styles.title}>{t('login.title')}</h2>
+          <p style={styles.subtitle}>{t('login.subtitle')}</p>
         </div>
 
         {error && (
@@ -69,12 +62,12 @@ export default function Login({ onLoginSuccess, onSwitchToRegister }) {
 
         <form onSubmit={handleSubmit}>
           <div className="form-group">
-            <label className="form-label" htmlFor="email">Email Address</label>
+            <label className="form-label" htmlFor="email">{t('login.email')}</label>
             <input
               id="email"
               type="email"
               className="form-control"
-              placeholder="e.g. employee@ocpgroup.ma"
+              placeholder={t('login.emailPlaceholder')}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={loading}
@@ -83,12 +76,12 @@ export default function Login({ onLoginSuccess, onSwitchToRegister }) {
           </div>
 
           <div className="form-group" style={{ marginBottom: '24px' }}>
-            <label className="form-label" htmlFor="password">Password</label>
+            <label className="form-label" htmlFor="password">{t('login.password')}</label>
             <input
               id="password"
               type="password"
               className="form-control"
-              placeholder="••••••••"
+              placeholder={t('login.passwordPlaceholder')}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               disabled={loading}
@@ -100,18 +93,18 @@ export default function Login({ onLoginSuccess, onSwitchToRegister }) {
             {loading ? (
               <span style={styles.spinnerContainer}>
                 <span style={styles.spinner}></span>
-                Signing In...
+                {t('login.signingIn')}
               </span>
             ) : (
-              'Sign In'
+              t('login.signIn')
             )}
           </button>
         </form>
 
         <div style={styles.footer}>
-          <span>Don't have an account yet? </span>
+          <span>{t('login.noAccount')} </span>
           <button onClick={onSwitchToRegister} style={styles.switchLink}>
-            Create Account
+            {t('login.createAccount')}
           </button>
         </div>
       </div>
@@ -168,9 +161,7 @@ const styles = {
     fontWeight: 500,
     textAlign: 'left',
   },
-  errorIcon: {
-    flexShrink: 0,
-  },
+  errorIcon: { flexShrink: 0 },
   submitBtn: {
     width: '100%',
     padding: '14px',
@@ -208,14 +199,3 @@ const styles = {
     textDecoration: 'underline',
   },
 };
-
-// Add raw CSS for the login spinner animation dynamically if not present
-if (typeof document !== 'undefined') {
-  const style = document.createElement('style');
-  style.textContent = `
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
-  `;
-  document.head.appendChild(style);
-}

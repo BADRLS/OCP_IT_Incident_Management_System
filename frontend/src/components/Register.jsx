@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { createApi } from '../api.js';
 
 export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
+  const { t } = useTranslation();
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
@@ -13,7 +16,7 @@ export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!firstName || !lastName || !email || !password || !department) {
-      setError('Please fill in all fields.');
+      setError(t('register.fillFields'));
       return;
     }
 
@@ -22,32 +25,27 @@ export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
     setSuccess('');
 
     try {
-      const response = await fetch('http://127.0.0.1:8000/users', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          first_name: firstName,
-          last_name: lastName,
-          email: email,
-          password: password,
-          department: department,
-        }),
+      const api = createApi(null);
+      const response = await api.post('/users', {
+        first_name: firstName,
+        last_name: lastName,
+        email,
+        password,
+        department,
       });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.detail || 'Failed to create account.');
+        throw new Error(data.detail || t('register.fillFields'));
       }
 
-      setSuccess('Account created successfully! Redirecting to login...');
+      setSuccess(t('register.success'));
       setTimeout(() => {
         onRegisterSuccess();
       }, 2000);
     } catch (err) {
-      setError(err.message || 'Server error. Please try again.');
+      setError(err.message || t('login.serverError'));
     } finally {
       setLoading(false);
     }
@@ -58,8 +56,8 @@ export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
       <div style={styles.card} className="card">
         <div style={styles.header}>
           <img src="/ocp_logo.png" alt="OCP Logo" style={styles.logoImg} />
-          <h2 style={styles.title}>Join OCP Helpdesk</h2>
-          <p style={styles.subtitle}>Register to report or resolve IT issues</p>
+          <h2 style={styles.title}>{t('register.title')}</h2>
+          <p style={styles.subtitle}>{t('register.subtitle')}</p>
         </div>
 
         {error && (
@@ -86,12 +84,12 @@ export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
         <form onSubmit={handleSubmit}>
           <div style={styles.formRow}>
             <div className="form-group" style={{ flex: 1 }}>
-              <label className="form-label" htmlFor="firstName">First Name</label>
+              <label className="form-label" htmlFor="firstName">{t('register.firstName')}</label>
               <input
                 id="firstName"
                 type="text"
                 className="form-control"
-                placeholder="First Name"
+                placeholder={t('register.firstNamePlaceholder')}
                 value={firstName}
                 onChange={(e) => setFirstName(e.target.value)}
                 disabled={loading}
@@ -99,12 +97,12 @@ export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
               />
             </div>
             <div className="form-group" style={{ flex: 1 }}>
-              <label className="form-label" htmlFor="lastName">Last Name</label>
+              <label className="form-label" htmlFor="lastName">{t('register.lastName')}</label>
               <input
                 id="lastName"
                 type="text"
                 className="form-control"
-                placeholder="Last Name"
+                placeholder={t('register.lastNamePlaceholder')}
                 value={lastName}
                 onChange={(e) => setLastName(e.target.value)}
                 disabled={loading}
@@ -114,12 +112,12 @@ export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
           </div>
 
           <div className="form-group">
-            <label className="form-label" htmlFor="regEmail">Email Address</label>
+            <label className="form-label" htmlFor="regEmail">{t('register.email')}</label>
             <input
               id="regEmail"
               type="email"
               className="form-control"
-              placeholder="e.g. name@ocpgroup.ma"
+              placeholder={t('register.emailPlaceholder')}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={loading}
@@ -128,12 +126,12 @@ export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
           </div>
 
           <div className="form-group">
-            <label className="form-label" htmlFor="regPassword">Password</label>
+            <label className="form-label" htmlFor="regPassword">{t('register.password')}</label>
             <input
               id="regPassword"
               type="password"
               className="form-control"
-              placeholder="Min 6 characters"
+              placeholder={t('register.passwordPlaceholder')}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               disabled={loading}
@@ -142,7 +140,7 @@ export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
           </div>
 
           <div className="form-group">
-            <label className="form-label" htmlFor="department">Department</label>
+            <label className="form-label" htmlFor="department">{t('register.department')}</label>
             <select
               id="department"
               className="form-control"
@@ -151,26 +149,26 @@ export default function Register({ onRegisterSuccess, onSwitchToLogin }) {
               disabled={loading}
               required
             >
-              <option value="">Select Department</option>
-              <option value="Mining">Mining & Extraction</option>
-              <option value="Production">Chemical Production</option>
-              <option value="Logistics">Logistics & Supply Chain</option>
-              <option value="IT">IT & Digitals</option>
-              <option value="HR">Human Resources</option>
-              <option value="Finance">Finance & Control</option>
-              <option value="R&D">Research & Soil Science</option>
+              <option value="">{t('register.selectDept')}</option>
+              <option value="Mining">{t('register.deptMining')}</option>
+              <option value="Production">{t('register.deptProduction')}</option>
+              <option value="Logistics">{t('register.deptLogistics')}</option>
+              <option value="IT">{t('register.deptIT')}</option>
+              <option value="HR">{t('register.deptHR')}</option>
+              <option value="Finance">{t('register.deptFinance')}</option>
+              <option value="R&D">{t('register.deptRD')}</option>
             </select>
           </div>
 
           <button type="submit" className="btn btn-primary" style={styles.submitBtn} disabled={loading}>
-            {loading ? 'Creating Account...' : 'Create Account'}
+            {loading ? t('register.creatingAccount') : t('register.createAccount')}
           </button>
         </form>
 
         <div style={styles.footer}>
-          <span>Already have an account? </span>
+          <span>{t('register.alreadyHaveAccount')} </span>
           <button onClick={onSwitchToLogin} style={styles.switchLink}>
-            Sign In
+            {t('register.signIn')}
           </button>
         </div>
       </div>
@@ -246,9 +244,7 @@ const styles = {
     fontWeight: 500,
     textAlign: 'left',
   },
-  errorIcon: {
-    flexShrink: 0,
-  },
+  errorIcon: { flexShrink: 0 },
   submitBtn: {
     width: '100%',
     padding: '14px',

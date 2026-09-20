@@ -29,6 +29,38 @@ def test_user_registration(client):
     assert data["department"] == "IT"
     assert data["role_id"] is None # Defaults to None (Employee)
 
+def test_user_registration_rejects_duplicate_email(client):
+    # First registration succeeds
+    first_res = client.post("/users", json={
+        "first_name": "Badr",
+        "last_name": "Ejjably",
+        "email": "badr@ocp.ma",
+        "password": "securepassword123",
+        "department": "IT"
+    })
+    assert first_res.status_code == 200
+
+    # Second registration with the same email must be rejected
+    second_res = client.post("/users", json={
+        "first_name": "Imposter",
+        "last_name": "Account",
+        "email": "badr@ocp.ma",
+        "password": "differentpassword456",
+        "department": "Finance"
+    })
+    assert second_res.status_code == 400
+    assert second_res.json()["detail"] == "An account with this email already exists"
+
+def test_user_registration_rejects_invalid_email_format(client):
+    response = client.post("/users", json={
+        "first_name": "Badr",
+        "last_name": "Ejjably",
+        "email": "not-an-email",
+        "password": "securepassword123",
+        "department": "IT"
+    })
+    assert response.status_code == 422
+
 def test_user_login(client):
     # Register a test user
     client.post("/users", json={
@@ -83,7 +115,7 @@ def test_security_locks(client):
     response_forged = client.get("/tickets/queue", headers={"Authorization": "Bearer fake_token_signature"})
     assert response_forged.status_code == 401
 
-def test_ticket_creation_and_queue(client):
+def test_ticket_creation_and_queue(client, db_session):
     # Register user
     client.post("/users", json={
         "first_name": "Badr",
@@ -92,14 +124,14 @@ def test_ticket_creation_and_queue(client):
         "password": "securepassword123",
         "department": "Production"
     })
-    
+
     # Log in
     login_res = client.post("/login", data={
         "username": "badr@ocp.ma",
         "password": "securepassword123"
     })
     token = login_res.json()["access_token"]
-    
+
     # Test POST /tickets (creates a ticket)
     ticket_res = client.post("/tickets", json={
         "title": "Machine overheating in Sector 3",
@@ -107,13 +139,18 @@ def test_ticket_creation_and_queue(client):
         "impact": "Whole Company",
         "urgency": "Cannot Work"
     }, headers={"Authorization": f"Bearer {token}"})
-    
+
     assert ticket_res.status_code == 200
     ticket_data = ticket_res.json()
     assert ticket_data["title"] == "Machine overheating in Sector 3"
     assert ticket_data["priority"] == "P1 - Critical" # Assert priority logic resolved
     assert ticket_data["status"] == "Open"
-    
+
+    # /tickets/queue is restricted to Technicians/Admins — promote the user before reading it
+    db_user = db_session.query(User).filter(User.email == "badr@ocp.ma").first()
+    db_user.role_id = 1
+    db_session.commit()
+
     # Test GET /tickets/queue
     queue_res = client.get("/tickets/queue", headers={"Authorization": f"Bearer {token}"})
     assert queue_res.status_code == 200
@@ -121,7 +158,7 @@ def test_ticket_creation_and_queue(client):
     assert len(queue_data) == 1
     assert queue_data[0]["ticket_id"] == ticket_data["ticket_id"]
 
-def test_ticket_assignment_and_status(client):
+def test_ticket_assignment_and_status(client, db_session):
     # Register standard user and log in
     client.post("/users", json={
         "first_name": "Badr",
@@ -132,7 +169,7 @@ def test_ticket_assignment_and_status(client):
     })
     login_res = client.post("/login", data={"username": "badr@ocp.ma", "password": "securepassword123"})
     token = login_res.json()["access_token"]
-    
+
     # Create ticket
     ticket_res = client.post("/tickets", json={
         "title": "Mouse broke",
@@ -141,7 +178,12 @@ def test_ticket_assignment_and_status(client):
         "urgency": "Can Work but Impaired"
     }, headers={"Authorization": f"Bearer {token}"})
     ticket_id = ticket_res.json()["ticket_id"]
-    
+
+    # PATCH /tickets/{id} is restricted to Technicians/Admins — promote the user first
+    db_user = db_session.query(User).filter(User.email == "badr@ocp.ma").first()
+    db_user.role_id = 1
+    db_session.commit()
+
     # Test PATCH /tickets/{id} - Assign and update status
     patch_res = client.patch(f"/tickets/{ticket_id}", json={
         "status": "In Progress",
@@ -153,7 +195,7 @@ def test_ticket_assignment_and_status(client):
     assert patched_data["status"] == "In Progress"
     assert patched_data["assigned_technician_id"] == 1
 
-def test_missing_ticket_404(client):
+def test_missing_ticket_404(client, db_session):
     # Register and log in
     client.post("/users", json={
         "first_name": "Badr",
@@ -164,7 +206,12 @@ def test_missing_ticket_404(client):
     })
     login_res = client.post("/login", data={"username": "badr@ocp.ma", "password": "securepassword123"})
     token = login_res.json()["access_token"]
-    
+
+    # PATCH /tickets/{id} is restricted to Technicians/Admins — promote the user first
+    db_user = db_session.query(User).filter(User.email == "badr@ocp.ma").first()
+    db_user.role_id = 1
+    db_session.commit()
+
     # Update a ticket ID that does not exist
     response = client.patch("/tickets/9999", json={
         "status": "Resolved",

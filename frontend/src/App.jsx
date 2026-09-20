@@ -1,41 +1,44 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import Login from './components/Login.jsx';
 import Register from './components/Register.jsx';
 import Navbar from './components/Navbar.jsx';
 import RequesterDashboard from './components/RequesterDashboard.jsx';
 import TechnicianDashboard from './components/TechnicianDashboard.jsx';
+import AnalyticsDashboard from './components/AnalyticsDashboard.jsx';
+import PredictionsDashboard from './components/PredictionsDashboard.jsx';
+import { createApi } from './api.js';
+import { isStaff } from './constants/roles.js';
+import AppTour from './components/AppTour.jsx';
 
 function App() {
+  const { t } = useTranslation();
   const [token, setToken] = useState(localStorage.getItem('ocp_helpdesk_token') || '');
   const [user, setUser] = useState(null);
   const [view, setView] = useState('login'); // 'login', 'register'
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState('');
   const [activeRoleView, setActiveRoleView] = useState(''); // 'technician', 'employee'
+  const [runTour, setRunTour] = useState(false);
 
-  // Fetch current user details when token changes
   const fetchUserProfile = async (authToken) => {
     setLoading(true);
     setAuthError('');
     try {
-      const response = await fetch('http://127.0.0.1:8000/users/me', {
-        headers: {
-          'Authorization': `Bearer ${authToken}`
-        }
-      });
+      const api = createApi(authToken);
+      const response = await api.get('/users/me');
       if (!response.ok) {
         throw new Error('Keycard expired or invalid. Please sign in again.');
       }
       const userData = await response.json();
       setUser(userData);
-      
-      // Default workspace mode depending on user role_id (1 or 2 are technicians)
-      if (userData.role_id === 1 || userData.role_id === 2) {
+
+      if (isStaff(userData)) {
         setActiveRoleView('technician');
       } else {
         setActiveRoleView('employee');
       }
-      
+
       localStorage.setItem('ocp_helpdesk_token', authToken);
     } catch (err) {
       console.error('Profile fetch failed:', err);
@@ -55,9 +58,7 @@ function App() {
     }
   }, [token]);
 
-  const handleLoginSuccess = (newToken) => {
-    setToken(newToken);
-  };
+  const handleLoginSuccess = (newToken) => setToken(newToken);
 
   const handleLogout = () => {
     setToken('');
@@ -67,15 +68,13 @@ function App() {
     setView('login');
   };
 
-  const handleRegisterSuccess = () => {
-    setView('login');
-  };
+  const handleRegisterSuccess = () => setView('login');
 
   if (loading && !user) {
     return (
       <div style={styles.loadingScreen}>
         <div style={styles.spinner}></div>
-        <p style={styles.loadingText}>Verifying OCP Credentials...</p>
+        <p style={styles.loadingText}>{t('app.loading')}</p>
       </div>
     );
   }
@@ -83,40 +82,46 @@ function App() {
   return (
     <div className="dashboard-layout">
       {user && (
-        <Navbar 
-          user={user} 
-          onLogout={handleLogout} 
-          activeRoleView={activeRoleView}
-          onToggleRoleView={setActiveRoleView}
-        />
+        <>
+          <Navbar
+            user={user}
+            onLogout={handleLogout}
+            activeRoleView={activeRoleView}
+            onToggleRoleView={setActiveRoleView}
+            onStartTour={() => setRunTour(true)}
+          />
+          <AppTour user={user} runTour={runTour} setRunTour={setRunTour} />
+        </>
       )}
 
       <div style={styles.contentContainer}>
         {user ? (
-          /* Render layout based on toggled activeRoleView state */
           activeRoleView === 'technician' ? (
             <TechnicianDashboard user={user} token={token} />
+          ) : activeRoleView === 'analytics' ? (
+            <AnalyticsDashboard token={token} />
+          ) : activeRoleView === 'predictions' ? (
+            <PredictionsDashboard token={token} />
           ) : (
             <RequesterDashboard user={user} token={token} />
           )
         ) : (
-          /* Auth flow */
           view === 'login' ? (
-            <Login 
-              onLoginSuccess={handleLoginSuccess} 
-              onSwitchToRegister={() => setView('register')} 
+            <Login
+              onLoginSuccess={handleLoginSuccess}
+              onSwitchToRegister={() => setView('register')}
             />
           ) : (
-            <Register 
-              onRegisterSuccess={handleRegisterSuccess} 
-              onSwitchToLogin={() => setView('login')} 
+            <Register
+              onRegisterSuccess={handleRegisterSuccess}
+              onSwitchToLogin={() => setView('login')}
             />
           )
         )}
       </div>
-      
+
       <footer style={styles.appFooter}>
-        <p>© {new Date().getFullYear()} OCP Group - Office Chérifien des Phosphates. IT Infrastructure Services.</p>
+        <p>{t('app.footer', { year: new Date().getFullYear() })}</p>
       </footer>
     </div>
   );
@@ -161,7 +166,7 @@ const styles = {
     fontWeight: 500,
     borderTop: '1px solid #E2E8F0',
     marginTop: 'auto',
-  }
+  },
 };
 
 export default App;

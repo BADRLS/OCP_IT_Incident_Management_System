@@ -1,6 +1,7 @@
 fastapi
 uvicorn
 sqlalchemy
+psycopg2-binary
 python-multipart
 passlib[bcrypt]
 bcrypt<5.0.0
@@ -8,3 +9,8 @@ PyJWT
 python-dotenv
 nltk
 spacy
+transformers
+torch
+scipy
+groq
+email-validator
